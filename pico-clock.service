@@ -1,0 +1,17 @@
+[Unit]
+Description=Set the Pico TNC clock (DAYTIME) after restarts and nightly
+# Types into the tmux session made by pico-console.service.
+After=pico-console.service
+Wants=pico-console.service
+
+[Service]
+ExecStart=%h/.local/bin/pico-clock
+# Optional settings:
+#Environment=PICO_SESSION=pico
+#Environment=PICO_TZ=UTC
+#Environment=PICO_NIGHTLY=0
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

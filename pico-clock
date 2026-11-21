@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""pico-clock: keep a Pico TNC's clock (DAYTIME) set from a Linux computer.
+
+The Pico TNC (Pocket Pico) has no battery-backed clock: after every power-up
+or RESTART the TNC says "?clock not set". This watches the TNC console in a
+tmux session (picocom running inside it) and types `daytime yymmddhhmm`
+using this computer's clock (local time; keep it NTP-synced).
+
+When it types:
+  1. Right after a sign-on: the last two console lines are
+     "Checksum $xx" then a bare "cmd:" (power-up, RESTART, reflash).
+  2. Once a night (03:00-05:00): if the console has sat idle at a bare
+     "cmd:" for a while, it types `daytime` to check; if the reply is
+     "?clock not set" or the clock is off by more than 2 minutes, it sets it.
+
+Safety: it only ever types when the LAST console line is exactly "cmd:".
+In converse mode or a connection typed text goes out over the air, and
+then there is no bare cmd: prompt, so it waits. It never sends Ctrl+C.
+
+Settings (environment variables): PICO_SESSION (tmux session, default
+"pico"), PICO_TZ (time zone for the TNC, default this computer's local time,
+e.g. "UTC"), PICO_NIGHTLY ("0" turns the nightly check off).
+Log: journalctl --user -u pico-clock
+
+https://github.com/tremors834/pico-tnc-clock  MIT License
+"""
+import datetime
+import os
+import hashlib
+import re
+import subprocess
+import sys
+import time
+
+SESSION = os.environ.get("PICO_SESSION", "pico")
+NIGHTLY = os.environ.get("PICO_NIGHTLY", "1") != "0"
+if os.environ.get("PICO_TZ"):
+    os.environ["TZ"] = os.environ["PICO_TZ"]
+    time.tzset()
+POLL = 3                 # seconds between console checks
+IDLE_BEFORE_NIGHTLY = 120  # console unchanged this long before the nightly check
+NIGHT_START, NIGHT_END = 3, 5   # local hours for the nightly check
+MAX_DRIFT = 120          # seconds; reset the clock if further off than this
+
+SIGNON = re.compile(r"^Checksum \$[0-9A-Fa-f]+$")
+SHOWN = re.compile(r"(\d\d)[/-](\d\d)[/-](\d\d)\s+(\d\d):(\d\d):(\d\d)")
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def pane_lines():
+    """Last console lines, trailing blanks dropped; None if no session."""
+    r = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", SESSION, "-S", "-40"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    lines = [l.rstrip() for l in r.stdout.splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def at_bare_cmd(lines):
+    return bool(lines) and lines[-1] == "cmd:"
+
+
+def type_line(text):
+    subprocess.run(["tmux", "send-keys", "-t", SESSION, "-l", text], check=True)
+    subprocess.run(["tmux", "send-keys", "-t", SESSION, "Enter"], check=True)
+
+
+def reply_to(command, wait=3.0):
+    """Lines printed after our command, up to the next prompt."""
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        time.sleep(0.5)
+        lines = pane_lines() or []
+        for i in range(len(lines) - 1, -1, -1):
+            if lines[i].endswith("cmd:" + command):
+                after = lines[i + 1:]
+                if after and after[-1].startswith("cmd:"):
+                    return after[:-1]
+                break
+    return None
+
+
+def set_clock(reason):
+    """Wait for the top of the minute (DAYTIME has no seconds), then type it."""
+    now = datetime.datetime.now()
+    time.sleep(60 - now.second - now.microsecond / 1e6 + 0.2)
+    lines = pane_lines()
+    if not at_bare_cmd(lines):
+        log(f"{reason}: console left the cmd: prompt while waiting, not typing")
+        return False
+    stamp = datetime.datetime.now().strftime("%y%m%d%H%M")
+    type_line(f"daytime {stamp}")
+    reply = reply_to(f"daytime {stamp}")
+    log(f"{reason}: sent daytime {stamp}, reply {reply}")
+    if reply:  # setting normally prints nothing; anything else is an error
+        return False
+    time.sleep(1.5)  # let the Pico copy the new time into its RTC
+    if at_bare_cmd(pane_lines()):
+        type_line("daytime")
+        log(f"check: {reply_to('daytime')}")
+    return True
+
+
+def nightly_check():
+    type_line("daytime")
+    reply = reply_to("daytime") or []
+    text = " ".join(reply)
+    log(f"nightly: daytime reply {reply}")
+    if "clock not set" in text:
+        return set_clock("nightly (clock not set)")
+    m = SHOWN.search(text)
+    if not m:
+        log("nightly: could not read the reply, leaving it")
+        return False
+    a, b, yy, hh, mi, ss = (int(x) for x in m.groups())
+    month, day = (a, b) if "/" in m.group(0) else (b, a)  # DAYUSA ON mm/dd/yy, OFF dd-mm-yy
+    try:
+        tnc = datetime.datetime(2000 + yy, month, day, hh, mi, ss)
+    except ValueError:
+        return set_clock("nightly (bad date)")
+    off = abs((datetime.datetime.now() - tnc).total_seconds())
+    if off > MAX_DRIFT:
+        return set_clock(f"nightly (off by {off:.0f} s)")
+    log(f"nightly: clock fine (off by {off:.0f} s)")
+    return True
+
+
+def main():
+    log("pico-clock started")
+    handled = None        # fingerprint of the sign-on we already answered
+    last_hash, same_since = None, time.time()
+    nightly_done = None   # date of the last nightly check
+    while True:
+        time.sleep(POLL)
+        lines = pane_lines()
+        if lines is None:
+            continue
+        h = hashlib.sha1("\n".join(lines).encode()).hexdigest()
+        if h != last_hash:
+            last_hash, same_since = h, time.time()
+
+        # 1. Fresh sign-on followed by a bare prompt
+        if at_bare_cmd(lines) and len(lines) >= 2 and SIGNON.match(lines[-2]):
+            if h != handled:
+                handled = h
+                set_clock("sign-on seen")
+            continue
+
+        # 2. Nightly check
+        now = datetime.datetime.now()
+        if (NIGHTLY and NIGHT_START <= now.hour < NIGHT_END and nightly_done != now.date()
+                and at_bare_cmd(lines) and time.time() - same_since >= IDLE_BEFORE_NIGHTLY):
+            nightly_done = now.date()
+            nightly_check()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)

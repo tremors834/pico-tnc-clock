@@ -1,0 +1,15 @@
+[Unit]
+Description=Pico TNC console (picocom in tmux session "pico")
+# Attach with: tmux attach -t pico   (leave with Ctrl-B then D)
+
+[Service]
+Type=forking
+# Change the port to your own cable: ls /dev/serial/by-id/
+# Change -b to your TNC's serial speed.
+ExecStart=/usr/bin/tmux new-session -d -s pico "picocom -b 115200 -f x /dev/serial/by-id/YOUR-CABLE-HERE"
+ExecStop=/usr/bin/tmux kill-session -t pico
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

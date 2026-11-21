@@ -1,0 +1,4 @@
+*.py text eol=lf
+pico-clock text eol=lf
+*.service text eol=lf
+*.md text eol=lf
