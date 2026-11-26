@@ -13,6 +13,10 @@ It watches the console and types `daytime yymmddhhmm`:
   and a bare `cmd:` prompt. This happens at power-up, after `RESTART` and after
   flashing new firmware. It waits for the start of the next minute, because
   DAYTIME has no seconds, then types the time and then `daytime` so you can see it;
+- **when you see `?clock not set`:** if you start typing right after a restart,
+  the sign-on scrolls up before the script sees it. So it also watches for the
+  newest `day`/`daytime` answer on screen being `?clock not set`. When the console
+  has sat at a bare `cmd:` for 5 seconds, it sets the clock the same way;
 - **once a night:** between 3 and 5 AM, if the console has been idle at `cmd:`
   for 2 minutes, it types `daytime` to check. It sets the clock again if it shows
   `?clock not set` or is more than 2 minutes off. This catches a restart that

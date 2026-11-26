@@ -9,7 +9,10 @@ using this computer's clock (local time; keep it NTP-synced).
 When it types:
   1. Right after a sign-on: the last two console lines are
      "Checksum $xx" then a bare "cmd:" (power-up, RESTART, reflash).
-  2. Once a night (03:00-05:00): if the console has sat idle at a bare
+  2. When the newest DAYTIME answer on screen is "?clock not set" (someone
+     typed `day` before step 1 saw the sign-on): once the console has sat
+     at a bare "cmd:" for a few seconds, it sets the clock.
+  3. Once a night (03:00-05:00): if the console has sat idle at a bare
      "cmd:" for a while, it types `daytime` to check; if the reply is
      "?clock not set" or the clock is off by more than 2 minutes, it sets it.
 
@@ -41,8 +44,19 @@ POLL = 3                 # seconds between console checks
 IDLE_BEFORE_NIGHTLY = 120  # console unchanged this long before the nightly check
 NIGHT_START, NIGHT_END = 3, 5   # local hours for the nightly check
 MAX_DRIFT = 120          # seconds; reset the clock if further off than this
+IDLE_BEFORE_NOTSET = 5   # console unchanged this long before answering "?clock not set"
+NOTSET_RETRY = 120       # seconds to wait before trying again if setting failed
 
 SIGNON = re.compile(r"^Checksum \$[0-9A-Fa-f]+$")
+DAY_QUERY = re.compile(r"^cmd:\s*day(t(i(me?)?)?)?\s*$", re.IGNORECASE)  # "day" .. "daytime", no argument
+
+
+def last_day_reply(lines):
+    """Reply line to the most recent DAYTIME query on screen, or None."""
+    for i in range(len(lines) - 1, -1, -1):
+        if DAY_QUERY.match(lines[i]):
+            return lines[i + 1].strip() if i + 1 < len(lines) else None
+    return None
 SHOWN = re.compile(r"(\d\d)[/-](\d\d)[/-](\d\d)\s+(\d\d):(\d\d):(\d\d)")
 
 
@@ -136,6 +150,7 @@ def main():
     handled = None        # fingerprint of the sign-on we already answered
     last_hash, same_since = None, time.time()
     nightly_done = None   # date of the last nightly check
+    notset_tried = 0      # time of the last "?clock not set" attempt
     while True:
         time.sleep(POLL)
         lines = pane_lines()
@@ -152,7 +167,17 @@ def main():
                 set_clock("sign-on seen")
             continue
 
-        # 2. Nightly check
+        # 2. Someone asked DAYTIME and the TNC said "?clock not set"
+        #    (e.g. they typed before step 1 could see the sign-on)
+        if (at_bare_cmd(lines) and last_day_reply(lines) == "?clock not set"
+                and time.time() - same_since >= IDLE_BEFORE_NOTSET
+                and time.time() - notset_tried >= NOTSET_RETRY):
+            notset_tried = time.time()
+            if set_clock("?clock not set seen"):
+                notset_tried = 0
+            continue
+
+        # 3. Nightly check
         now = datetime.datetime.now()
         if (NIGHTLY and NIGHT_START <= now.hour < NIGHT_END and nightly_done != now.date()
                 and at_bare_cmd(lines) and time.time() - same_since >= IDLE_BEFORE_NIGHTLY):
