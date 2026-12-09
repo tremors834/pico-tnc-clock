@@ -12,7 +12,10 @@ When it types:
   2. When the newest DAYTIME answer on screen is "?clock not set" (someone
      typed `day` before step 1 saw the sign-on): once the console has sat
      at a bare "cmd:" for a few seconds, it sets the clock.
-  3. Once a night (03:00-05:00): if the console has sat idle at a bare
+  3. If step 1 had to skip (someone typed at the console during the minute
+     it waits for), it tries again once the console has sat at a bare
+     "cmd:" for a few seconds, every couple of minutes until it works.
+  4. Once a night (03:00-05:00): if the console has sat idle at a bare
      "cmd:" for a while, it types `daytime` to check; if the reply is
      "?clock not set" or the clock is off by more than 2 minutes, it sets it.
 
@@ -46,6 +49,7 @@ NIGHT_START, NIGHT_END = 3, 5   # local hours for the nightly check
 MAX_DRIFT = 120          # seconds; reset the clock if further off than this
 IDLE_BEFORE_NOTSET = 5   # console unchanged this long before answering "?clock not set"
 NOTSET_RETRY = 120       # seconds to wait before trying again if setting failed
+IDLE_BEFORE_RETRY = 10   # console unchanged this long before retrying a skipped sign-on
 
 SIGNON = re.compile(r"^Checksum \$[0-9A-Fa-f]+$")
 DAY_QUERY = re.compile(r"^cmd:\s*day(t(i(me?)?)?)?\s*$", re.IGNORECASE)  # "day" .. "daytime", no argument
@@ -151,6 +155,8 @@ def main():
     last_hash, same_since = None, time.time()
     nightly_done = None   # date of the last nightly check
     notset_tried = 0      # time of the last "?clock not set" attempt
+    pending = False       # a sign-on was seen but the clock could not be set yet
+    pending_tried = 0     # time of the last retry
     while True:
         time.sleep(POLL)
         lines = pane_lines()
@@ -164,7 +170,18 @@ def main():
         if at_bare_cmd(lines) and len(lines) >= 2 and SIGNON.match(lines[-2]):
             if h != handled:
                 handled = h
-                set_clock("sign-on seen")
+                pending = not set_clock("sign-on seen")
+                pending_tried = time.time()
+                if pending:
+                    log("sign-on: will retry when the console is quiet at cmd:")
+            continue
+
+        # 1b. Retry a sign-on that was skipped because someone was typing
+        if (pending and at_bare_cmd(lines)
+                and time.time() - same_since >= IDLE_BEFORE_RETRY
+                and time.time() - pending_tried >= NOTSET_RETRY):
+            pending_tried = time.time()
+            pending = not set_clock("retry after sign-on")
             continue
 
         # 2. Someone asked DAYTIME and the TNC said "?clock not set"
@@ -175,6 +192,7 @@ def main():
             notset_tried = time.time()
             if set_clock("?clock not set seen"):
                 notset_tried = 0
+                pending = False
             continue
 
         # 3. Nightly check
@@ -182,7 +200,8 @@ def main():
         if (NIGHTLY and NIGHT_START <= now.hour < NIGHT_END and nightly_done != now.date()
                 and at_bare_cmd(lines) and time.time() - same_since >= IDLE_BEFORE_NIGHTLY):
             nightly_done = now.date()
-            nightly_check()
+            if nightly_check():
+                pending = False
 
 
 if __name__ == "__main__":

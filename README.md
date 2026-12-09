@@ -17,6 +17,10 @@ It watches the console and types `daytime yymmddhhmm`:
   the sign-on scrolls up before the script sees it. So it also watches for the
   newest `day`/`daytime` answer on screen being `?clock not set`. When the console
   has sat at a bare `cmd:` for 5 seconds, it sets the clock the same way;
+- **when the restart had to be skipped:** if someone types at the console during
+  the minute it waits after a sign-on, it doesn't type over them. It tries again
+  once the console has sat at a bare `cmd:` for 10 seconds, every 2 minutes
+  until it works;
 - **once a night:** between 3 and 5 AM, if the console has been idle at `cmd:`
   for 2 minutes, it types `daytime` to check. It sets the clock again if it shows
   `?clock not set` or is more than 2 minutes off. This catches a restart that
