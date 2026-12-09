@@ -9,18 +9,20 @@ Sets the clock (`DAYTIME`) on a [Pico TNC](https://github.com/pfiliberti/pico_tn
 (a mini PC, Raspberry Pi and so on) that is connected to the TNC's serial console.
 It watches the console and types `daytime yymmddhhmm`:
 
-- **after every restart:** when the TNC's sign-on ends with `Checksum $xx`
-  and a bare `cmd:` prompt. This happens at power-up, after `RESTART` and after
-  flashing new firmware. It waits for the start of the next minute, because
-  DAYTIME has no seconds, then types the time and then `daytime` so you can see it;
-- **when you see `?clock not set`:** if you start typing right after a restart,
-  the sign-on scrolls up before the script sees it. So it also watches for the
-  newest `day`/`daytime` answer on screen being `?clock not set`. When the console
-  has sat at a bare `cmd:` for 5 seconds, it sets the clock the same way;
-- **when the restart had to be skipped:** if someone types at the console during
-  the minute it waits after a sign-on, it doesn't type over them. It tries again
+- **after every restart:** the TNC's sign-on ends with a `Checksum $xx` line.
+  This happens at power-up, after `RESTART` and after flashing new firmware. The
+  script counts those lines in the whole tmux scrollback, so it notices a new
+  one even if you started typing right after the restart. At the next bare `cmd:`
+  prompt it waits for the start of the next minute, because DAYTIME has no
+  seconds, then types the time and then `daytime` so you can see it;
+- **when the restart had to be skipped:** if the console is busy, or someone
+  types during the minute it waits, it doesn't type over them. It tries again
   once the console has sat at a bare `cmd:` for 10 seconds, every 2 minutes
   until it works;
+- **when you see `?clock not set`:** if the newest `day`/`daytime` answer on
+  screen is `?clock not set` and the console has sat at a bare `cmd:` for 5
+  seconds, it sets the clock the same way. (This covers a sign-on that scrolled
+  off before the script started, for example.)
 - **once a night:** between 3 and 5 AM, if the console has been idle at `cmd:`
   for 2 minutes, it types `daytime` to check. It sets the clock again if it shows
   `?clock not set` or is more than 2 minutes off. This catches a restart that

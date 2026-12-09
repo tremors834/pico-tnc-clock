@@ -7,14 +7,16 @@ tmux session (picocom running inside it) and types `daytime yymmddhhmm`
 using this computer's clock (local time; keep it NTP-synced).
 
 When it types:
-  1. Right after a sign-on: the last two console lines are
-     "Checksum $xx" then a bare "cmd:" (power-up, RESTART, reflash).
+  1. After a sign-on (power-up, RESTART, reflash), which ends with a
+     "Checksum $xx" line: it counts those lines in the whole tmux
+     scrollback, so a new one is noticed even if someone has already typed
+     after it. It sets the clock at the next bare "cmd:" prompt.
   2. When the newest DAYTIME answer on screen is "?clock not set" (someone
      typed `day` before step 1 saw the sign-on): once the console has sat
      at a bare "cmd:" for a few seconds, it sets the clock.
-  3. If step 1 had to skip (someone typed at the console during the minute
-     it waits for), it tries again once the console has sat at a bare
-     "cmd:" for a few seconds, every couple of minutes until it works.
+  3. If step 1 had to skip (the console was busy, or someone typed during
+     the minute it waits for), it tries again once the console has sat at a
+     bare "cmd:" for a few seconds, every couple of minutes until it works.
   4. Once a night (03:00-05:00): if the console has sat idle at a bare
      "cmd:" for a while, it types `daytime` to check; if the reply is
      "?clock not set" or the clock is off by more than 2 minutes, it sets it.
@@ -78,6 +80,15 @@ def pane_lines():
     while lines and not lines[-1]:
         lines.pop()
     return lines
+
+
+def signon_count():
+    """How many sign-on lines are in the whole scrollback; None if no session."""
+    r = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", SESSION, "-S", "-"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    return sum(1 for l in r.stdout.splitlines() if SIGNON.match(l.rstrip()))
 
 
 def at_bare_cmd(lines):
@@ -151,12 +162,13 @@ def nightly_check():
 
 def main():
     log("pico-clock started")
-    handled = None        # fingerprint of the sign-on we already answered
+    signons = signon_count()  # sign-ons already on screen at start are old
     last_hash, same_since = None, time.time()
     nightly_done = None   # date of the last nightly check
     notset_tried = 0      # time of the last "?clock not set" attempt
     pending = False       # a sign-on was seen but the clock could not be set yet
-    pending_tried = 0     # time of the last retry
+    pending_tried = 0     # time of the last try
+    first_try = False     # next try is the first one for this sign-on
     while True:
         time.sleep(POLL)
         lines = pane_lines()
@@ -166,22 +178,27 @@ def main():
         if h != last_hash:
             last_hash, same_since = h, time.time()
 
-        # 1. Fresh sign-on followed by a bare prompt
-        if at_bare_cmd(lines) and len(lines) >= 2 and SIGNON.match(lines[-2]):
-            if h != handled:
-                handled = h
-                pending = not set_clock("sign-on seen")
-                pending_tried = time.time()
-                if pending:
-                    log("sign-on: will retry when the console is quiet at cmd:")
-            continue
+        # 1. New sign-on line in the scrollback (count goes up; it only
+        #    goes down when old lines fall off the end of the history)
+        count = signon_count()
+        if count is not None:
+            if signons is not None and count > signons:
+                log("sign-on seen")
+                pending, pending_tried, first_try = True, 0, True
+            signons = count
 
-        # 1b. Retry a sign-on that was skipped because someone was typing
-        if (pending and at_bare_cmd(lines)
-                and time.time() - same_since >= IDLE_BEFORE_RETRY
-                and time.time() - pending_tried >= NOTSET_RETRY):
+        # 1b. Set the clock for that sign-on: the first try as soon as the
+        #     console is at a bare cmd:, later tries only after it has been
+        #     quiet there a few seconds, every couple of minutes
+        if pending and at_bare_cmd(lines) and (first_try or (
+                time.time() - same_since >= IDLE_BEFORE_RETRY
+                and time.time() - pending_tried >= NOTSET_RETRY)):
+            reason = "sign-on" if first_try else "retry after sign-on"
+            first_try = False
+            pending = not set_clock(reason)
             pending_tried = time.time()
-            pending = not set_clock("retry after sign-on")
+            if pending:
+                log(f"{reason}: will retry when the console is quiet at cmd:")
             continue
 
         # 2. Someone asked DAYTIME and the TNC said "?clock not set"
